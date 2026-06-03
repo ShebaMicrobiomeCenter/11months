@@ -1,0 +1,1395 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>מחקר שיבא - שליחת פניות מעקב 11 חודשים</title>
+    
+    <!-- Google Fonts: Heebo & JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@300;400;500;700;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['Heebo', 'system-ui', 'sans-serif'],
+              mono: ['JetBrains Mono', 'monospace'],
+            },
+            colors: {
+              shebaRose: {
+                50: '#fff1f2',
+                100: '#ffe4e6',
+                200: '#fecdd3',
+                300: '#fda4af',
+                400: '#fb7185',
+                500: '#f43f5e',
+                600: '#e11d48',
+                705: '#be123c',
+                800: '#9f1239',
+                900: '#881337',
+              }
+            }
+          }
+        }
+      }
+    </script>
+
+    <!-- React and ReactDOM CDN -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+
+    <!-- Babel Standalone to compile JSX in the browser -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- XLSX SheetJS CDN for offline Excel parsing -->
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+    <style>
+      /* Custom fine-tunings and scrollbar colors */
+      ::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+      }
+      ::-webkit-scrollbar-track {
+        background: #f1f5f9;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: #cbd5e1;
+        border-radius: 4px;
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        background: #94a3b8;
+      }
+
+      /* Glow active visualization */
+      .glow-active {
+        box-shadow: 0 0 15px rgba(220, 252, 198, 0.45);
+      }
+      
+      /* Avoid body overflows */
+      body {
+        font-family: 'Heebo', sans-serif;
+        background-color: #f8fafc;
+      }
+    </style>
+  </head>
+  <body class="h-screen overflow-hidden text-slate-800 flex flex-col">
+    <div id="root" class="h-full w-full flex flex-col"></div>
+
+    <script type="text/babel">
+      const { useState, useEffect, useRef } = window.React;
+
+      // ===================================
+      // 1. BUSINESS UTILITIES & COMPUTES
+      // ===================================
+
+      function formatWhatsAppPhone(phoneStr) {
+        if (!phoneStr) return "";
+        let clean = String(phoneStr).replace(/[^\d+]/g, ""); // Digits only
+        
+        if (clean.startsWith("+")) {
+          clean = clean.substring(1);
+        }
+        if (clean.startsWith("972") && clean.length >= 11) {
+          return clean;
+        }
+        if (clean.startsWith("05") && clean.length === 10) {
+          return "972" + clean.substring(1);
+        }
+        if (clean.startsWith("5") && clean.length === 9) {
+          return "972" + clean;
+        }
+        return clean;
+      }
+
+      function parseHebrewDate(val) {
+        if (!val) return null;
+        if (val instanceof Date) {
+          return isNaN(val.getTime()) ? null : val;
+        }
+        if (typeof val === "number") {
+          const date = new Date((val - 25569) * 86400 * 1000);
+          return isNaN(date.getTime()) ? null : date;
+        }
+        const str = String(val).trim();
+        if (!str) return null;
+
+        const dateParts = str.split(/[\/\-\.]/);
+        if (dateParts.length === 3) {
+          const day = parseInt(dateParts[0], 10);
+          const month = parseInt(dateParts[1], 10) - 1;
+          let year = parseInt(dateParts[2], 10);
+          
+          if (!isNaN(day) && !isNaN(month) && !isNaN(year)) {
+            if (year < 100) {
+              year += year < 70 ? 2000 : 1900;
+            }
+            const date = new Date(year, month, day);
+            if (!isNaN(date.getTime())) {
+              return date;
+            }
+          }
+        }
+        const parsed = Date.parse(str);
+        if (!isNaN(parsed)) {
+          return new Date(parsed);
+        }
+        return null;
+      }
+
+      function calculateMonthsElapsed(startDate, referenceDate = new Date()) {
+        if (!startDate) return null;
+        const timeDiff = referenceDate.getTime() - startDate.getTime();
+        if (timeDiff < 0) return 0;
+        const msInMonth = 30.4375 * 24 * 60 * 60 * 1000;
+        return parseFloat((timeDiff / msInMonth).toFixed(1));
+      }
+
+      function buildHeaderMap(headersRow) {
+        const map = {};
+        if (!headersRow || !Array.isArray(headersRow)) return map;
+
+        const norm = (s) => String(s).replace(/[\s\.\-\'\"]+/g, "").trim().toLowerCase();
+
+        const keywordsMap = {
+          "מספר משתתף": ["מספרמשתתף", "משתתף", "קודמשתתף", "id", "participant", "מסמשתתף"],
+          "תאריך גיוס": ["תאריךגיוס", "גיוס", "תאריך", "date", "recruitment", "תאריךמעקב"],
+          "ת.ז.": ["תז", "ת.ז.", "תעודתזהות", "identity", "tz", "מספרזהות", "מסזהות", "מסתז", "מספרתעודתזהות", "מספרתז", "תא"],
+          "שם פרטי": ["שםפרטי", "פרטי", "שם", "name", "firstname"],
+          "שם משפחה": ["שםמשפחה", "משפחה", "lastname", "familyname"],
+          "כתובת": ["כתובת", "ישוב", "עיר", "address"],
+          "מספר טלפון": ["טלפון", "נייד", "מספרטלפון", "סלולרי", "cell", "phone"],
+          "כתב הסכמה": ["כתבהסכמה", "הסכמה", "consent"],
+          "צואה": ["צואה", "stool", "feces"],
+          "רוק": ["רוק", "saliva"],
+          "סרום": ["סרום", "serum"],
+          "דגימת קולונוסקופיה": ["קולונוסקופיה", "דגימתקולונוסקופיה", "colonoscopy"],
+          "שאלון כללי": ["שאלוןכללי", "כללי", "generalquestionnaire"],
+          "שאלון תזונתי": ["שאלוןתזונתי", "תזונתי", "שאלוןתזונה", "dietary"],
+          "סטטוס במחקר": ["סטטוסבמחקר", "סטטוס", "עמודהp", "status"],
+          "משתתף חוזר": ["משתתףחוזר", "חוזר"],
+          "הערות": ["הערות", "הערה", "comment", "notes"],
+        };
+
+        // Passenger 1: Exact matches
+        headersRow.forEach((val, idx) => {
+          if (val === null || val === undefined) return;
+          const cleanCell = norm(val);
+          if (!cleanCell) return;
+
+          for (const [key, aliases] of Object.entries(keywordsMap)) {
+            if (aliases.some(alias => cleanCell === norm(alias))) {
+              map[key] = idx;
+            }
+          }
+        });
+
+        // Passenger 2: Substring matches (length > 3)
+        headersRow.forEach((val, idx) => {
+          if (val === null || val === undefined) return;
+          const cleanCell = norm(val);
+          if (!cleanCell) return;
+
+          for (const [key, aliases] of Object.entries(keywordsMap)) {
+            if (map[key] !== undefined) continue;
+
+            if (aliases.some(alias => {
+              const normAlias = norm(alias);
+              if (normAlias.length <= 3) {
+                return cleanCell === normAlias;
+              } else {
+                return cleanCell.includes(normAlias) || normAlias.includes(cleanCell);
+              }
+            })) {
+              map[key] = idx;
+            }
+          }
+        });
+
+        return map;
+      }
+
+      function mapRowToParticipant(row, headerMap, referenceDate) {
+        const getVal = (colName, fallbackIdx) => {
+          const idx = headerMap[colName];
+          const actualIdx = idx !== undefined ? idx : fallbackIdx;
+          const cell = row[actualIdx];
+          if (cell === undefined || cell === null) return "";
+          return String(cell).trim();
+        };
+
+        const getRawDate = () => {
+          const idx = headerMap["תאריך גיוס"];
+          const actualIdx = idx !== undefined ? idx : 1;
+          return row[actualIdx];
+        };
+
+        const id = getVal("מספר משתתף", 0);
+        const rawDate = getRawDate();
+        const recruitmentDate = parseHebrewDate(rawDate);
+        const monthsElapsed = recruitmentDate ? calculateMonthsElapsed(recruitmentDate, referenceDate) : null;
+
+        let formattedRawDate = "";
+        if (recruitmentDate) {
+          const d = recruitmentDate.getDate().toString().padStart(2, "0");
+          const m = (recruitmentDate.getMonth() + 1).toString().padStart(2, "0");
+          const y = recruitmentDate.getFullYear();
+          formattedRawDate = `${d}/${m}/${y}`;
+        } else if (rawDate) {
+          formattedRawDate = String(rawDate);
+        }
+
+        const phone = getVal("מספר טלפון", 6);
+        const researchStatus = getVal("סטטוס במחקר", 14); // Fallback status column
+        const stool = getVal("צואה", 8);
+        const isWithdrawn = researchStatus.includes("פרש");
+
+        return {
+          id,
+          recruitmentDate,
+          recruitmentDateRaw: formattedRawDate,
+          tz: getVal("ת.ז.", 2),
+          firstName: getVal("שם פרטי", 3),
+          lastName: getVal("שם משפחה", 4),
+          address: getVal("כתובת", 5),
+          phone,
+          consent: getVal("כתב הסכמה", 7),
+          stool,
+          saliva: getVal("רוק", 9),
+          serum: getVal("סרום", 10),
+          colonoscopy: getVal("דגימת קולונוסקופיה", 11),
+          generalQuestionnaire: getVal("שאלון כללי", 12),
+          dietaryQuestionnaire: getVal("שאלון תזונתי", 13),
+          researchStatus,
+          returningParticipant: getVal("משתתף חוזר", 15),
+          notes: getVal("הערות", 16),
+          monthsElapsed,
+          isWithdrawn,
+          formattedPhone: formatWhatsAppPhone(phone),
+        };
+      }
+
+      function getSampleParticipants(refDate) {
+        const rawSample = [
+          { id: "1001", recruitmentDateRaw: "02/07/2025", tz: "123456782", firstName: "עדי", lastName: "אשכנזי", address: "אהרונסון 4, תל אביב", phone: "0549932201", consent: "V", stool: "", saliva: "V", serum: "V", colonoscopy: "", generalQuestionnaire: "V", dietaryQuestionnaire: "V", researchStatus: "פעיל", returningParticipant: "", notes: "דרושה פנייה למעקב 11 חודשים" },
+          { id: "1002", recruitmentDateRaw: "20/06/2025", tz: "987654321", firstName: "אורן", lastName: "לוי", address: "הלבנון 14, רמת גן", phone: "0523456789", consent: "V", stool: "", saliva: "V", serum: "", colonoscopy: "", generalQuestionnaire: "V", dietaryQuestionnaire: "", researchStatus: "פעיל", returningParticipant: "", notes: "משתף פעולה, נא לשלוח ערכת איסוף צואה" },
+          { id: "1003", recruitmentDateRaw: "15/06/2025", tz: "334455667", firstName: "שירה", lastName: "אברהם", address: "העצמאות 44, גבעתיים", phone: "0501112222", consent: "V", stool: "", saliva: "V", serum: "V", colonoscopy: "", generalQuestionnaire: "V", dietaryQuestionnaire: "V", researchStatus: "פעיל", returningParticipant: "כן", notes: "מתעניינת בדו\"ח חיידקי מעי חוזר" },
+          { id: "1004", recruitmentDateRaw: "20/05/2025", tz: "223344556", firstName: "ירון", lastName: "ברק", address: "ויצמן 80, גבעתיים", phone: "0539151515", consent: "V", stool: "", saliva: "V", serum: "V", colonoscopy: "V", generalQuestionnaire: "V", dietaryQuestionnaire: "V", researchStatus: "פעיל", returningParticipant: "", notes: "כבר עבר את חלון המעקב של 11 חודשים" },
+          { id: "1005", recruitmentDateRaw: "05/08/2025", tz: "445566778", firstName: "רון", lastName: "פרנקל", address: "האלה 9, הרצליה", phone: "0559988112", consent: "V", stool: "", saliva: "V", serum: "V", colonoscopy: "", generalQuestionnaire: "V", dietaryQuestionnaire: "V", researchStatus: "פעיל", returningParticipant: "", notes: "טרם הגיע לזמן המעקב המבוקש" },
+          { id: "1006", recruitmentDateRaw: "25/06/2025", tz: "445577881", firstName: "מיכל", lastName: "טל", address: "רוטשילד 11, תל אביב", phone: "0548844331", consent: "V", stool: "V", saliva: "V", serum: "V", colonoscopy: "", generalQuestionnaire: "V", dietaryQuestionnaire: "V", researchStatus: "פעיל", returningParticipant: "", notes: "כבר מסרה מיוזמתה דגימה" },
+          { id: "1007", recruitmentDateRaw: "28/06/2025", tz: "998877112", firstName: "גיא", lastName: "שגב", address: "הבנים 10, רחובות", phone: "0509998887", consent: "V", stool: "", saliva: "V", serum: "", colonoscopy: "", generalQuestionnaire: "V", dietaryQuestionnaire: "", researchStatus: "פרש - עבר דירה", returningParticipant: "", notes: "סטטוס 'פרש' - אין לפנות שוב!" }
+        ];
+
+        return rawSample.map(p => {
+          const recruitmentDate = parseHebrewDate(p.recruitmentDateRaw);
+          const monthsElapsed = recruitmentDate ? calculateMonthsElapsed(recruitmentDate, refDate) : null;
+          return {
+            ...p,
+            recruitmentDate,
+            monthsElapsed,
+            isWithdrawn: p.researchStatus.includes("פרש"),
+            formattedPhone: formatWhatsAppPhone(p.phone),
+          };
+        });
+      }
+
+      const DEFAULT_TEMPLATE = `היי {שם פרטי} {שם משפחה} 😊
+כאן צוות מחקר המעי והתזונה במרכז הרפואי שיבא, תל השומר. 🌸
+
+חלפו בדיוק כ-{חודשים שעברו} חודשים מאז שהצטרפת וביקרת במחקר שלנו (בתאריך {תאריך גיוס}). 
+
+נשמח מאוד להזמין אותך להמשיך להשתתף ולתת דגימת צואה נוספת למחקר המעקב שלנו, וזאת גם אם אין באפשרותך להגיע לביקור נוסף מלא בסניף או לעבור שוב את כל הסקר בשיבא. 🔬
+
+התרומה המתמשכת שלך היא קריטית לפיתוח כלים לרפואה מותאמת אישית ולהבנת הקשר בין תזונה לחיידקי המעי. 
+
+נוכל לתאם שליחה של ערכת איסוף פשוטה ונוחה ישירות מביתך ללא כל עלות, או לתאם איתך איסוף חוזר. 📦
+
+נשמח מאוד אם תוכל/י לחזור אלינו כאן בהודעה חוזרת בווטסאפ או להתקשר אלינו לנייד.
+תודה רבה מקרב לב על העזרה במחקר! ✨`;
+
+
+      // ===================================
+      // 2. MAIN APP COMPONENT
+      // ===================================
+
+      function App() {
+        const [rawRows, setRawRows] = useState([]);         // Backed raw Excel data
+        const [headers, setHeaders] = useState([]);         // List of all column headers
+        const [participants, setParticipants] = useState([]);
+        const [headerMap, setHeaderMap] = useState({});
+        const [fileName, setFileName] = useState("");
+        const [isDragOver, setIsDragOver] = useState(false);
+        const [showMapConfig, setShowMapConfig] = useState(false); // Collapsible mapping UI toggle
+        
+        const [referenceDate, setReferenceDate] = useState(
+          new Date("2026-06-02").toISOString().substring(0, 10)
+        );
+
+        const [exactMatchMode, setExactMatchMode] = useState("floor"); // floor or round
+        const [templateText, setTemplateText] = useState(() => {
+          return localStorage.getItem("sheba_whatsapp_template_v2") || DEFAULT_TEMPLATE;
+        });
+        const [linkMode, setLinkMode] = useState("universal"); 
+        const [isEditingTemplate, setIsEditingTemplate] = useState(false);
+        
+        const [sentRecords, setSentRecords] = useState(() => {
+          try {
+            const saved = localStorage.getItem("sheba_sent_records_v2");
+            return saved ? JSON.parse(saved) : {};
+          } catch {
+            return {};
+          }
+        });
+
+        const [searchQuery, setSearchQuery] = useState("");
+        const [filterWithdrawn, setFilterWithdrawn] = useState(true);
+        const [selectedParticipantId, setSelectedParticipantId] = useState(null);
+        const [copySuccessId, setCopySuccessId] = useState(null);
+
+        const fileInputRef = useRef(null);
+
+        // Store configuration templates on modify
+        useEffect(() => {
+          localStorage.setItem("sheba_whatsapp_template_v2", templateText);
+        }, [templateText]);
+
+        useEffect(() => {
+          localStorage.setItem("sheba_sent_records_v2", JSON.stringify(sentRecords));
+        }, [sentRecords]);
+
+        // Recalculate participant parameters on referenceDate or headerMap shifts
+        useEffect(() => {
+          if (rawRows.length > 0) {
+            const baseRefDate = new Date(referenceDate);
+            const mappedList = [];
+
+            for (let i = 1; i < rawRows.length; i++) {
+              const row = rawRows[i];
+              if (!row || row.length === 0 || row.every(cell => cell === null || cell === undefined || cell === "")) {
+                continue;
+              }
+              const p = mapRowToParticipant(row, headerMap, baseRefDate);
+              mappedList.push(p);
+            }
+
+            setParticipants(mappedList);
+
+            // Reselect or auto select if current choice is invalid
+            if (mappedList.length > 0 && !mappedList.some(item => item.id === selectedParticipantId)) {
+              // Find matching 11 month candidates
+              const candidates = mappedList.filter(p => {
+                if (p.monthsElapsed === null) return false;
+                const matchMonth = exactMatchMode === "floor" 
+                  ? Math.floor(p.monthsElapsed) === 11 
+                  : Math.round(p.monthsElapsed) === 11;
+                const isW = filterWithdrawn && p.isWithdrawn;
+                return matchMonth && !isW;
+              });
+              if (candidates.length > 0) {
+                setSelectedParticipantId(candidates[0].id);
+              } else {
+                setSelectedParticipantId(mappedList[0].id);
+              }
+            }
+          }
+        }, [referenceDate, headerMap, rawRows, exactMatchMode, filterWithdrawn]);
+
+        const handleFileImport = (file) => {
+          if (!file) return;
+          setFileName(file.name);
+
+          const reader = new FileReader();
+          reader.onload = (e) => {
+            try {
+              const data = new Uint8Array(e.target.result);
+              const workbook = XLSX.read(data, { type: "array" });
+              const firstSheetName = workbook.SheetNames[0];
+              const worksheet = workbook.Sheets[firstSheetName];
+
+              const rawGrid = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+
+              if (rawGrid.length < 2) {
+                alert("קובץ שגוי או אינו מכיל נתוני משתתפים.");
+                return;
+              }
+
+              const headerRowParsed = rawGrid[0] || [];
+              setHeaders(headerRowParsed);
+              setRawRows(rawGrid);
+
+              // Smart automap
+              const autoMapResult = buildHeaderMap(headerRowParsed);
+              setHeaderMap(autoMapResult);
+
+            } catch (err) {
+              console.error(err);
+              alert("שגיאה בפענוח קובץ האקסל. וודא שהוא תקין, מכיל עמודת תאריכי רישום, ונסה שוב.");
+            }
+          };
+          reader.readAsArrayBuffer(file);
+        };
+
+        const handleFileUploadChange = (e) => {
+          const files = e.target.files;
+          if (files && files.length > 0) {
+            handleFileImport(files[0]);
+          }
+        };
+
+        const handleDragOver = (e) => {
+          e.preventDefault();
+          setIsDragOver(true);
+        };
+
+        const handleDragLeave = () => {
+          setIsDragOver(false);
+        };
+
+        const handleDrop = (e) => {
+          e.preventDefault();
+          setIsDragOver(false);
+          const files = e.dataTransfer.files;
+          if (files && files.length > 0) {
+            handleFileImport(files[0]);
+          }
+        };
+
+        const handleLoadSample = () => {
+          const baseRefDate = new Date(referenceDate);
+          const samples = getSampleParticipants(baseRefDate);
+          
+          // Re-embed to simulate structure
+          const mockHeaders = [
+            "מספר משתתף", "תאריך גיוס", "ת.ז.", "שם פרטי", "שם משפחה", 
+            "כתובת", "מספר טלפון", "כתב הסכמה", "צואה", "רוק", "סרום", 
+            "דגימת קולונוסקופיה", "שאלון כללי", "שאלון תזונתי", "סטטוס במחקר", 
+            "משתתף חוזר", "הערות"
+          ];
+          
+          setHeaders(mockHeaders);
+          
+          // Map to rows format
+          const mockGridRows = [mockHeaders];
+          samples.forEach((p) => {
+            const row = mockHeaders.map((hdr) => {
+              switch(hdr) {
+                case "מספר משתתף": return p.id;
+                case "תאריך גיוס": return p.recruitmentDateRaw;
+                case "ת.ז.": return p.tz;
+                case "שם פרטי": return p.firstName;
+                case "שם משפחה": return p.lastName;
+                case "כתובת": return p.address;
+                case "מספר טלפון": return p.phone;
+                case "כתב הסכמה": return p.consent;
+                case "צואה": return p.stool;
+                case "רוק": return p.saliva;
+                case "סרום": return p.serum;
+                case "דגימת קולונוסקופיה": return p.colonoscopy;
+                case "שאלון כללי": return p.generalQuestionnaire;
+                case "שאלון תזונתי": return p.dietaryQuestionnaire;
+                case "סטטוס במחקר": return p.researchStatus;
+                case "משתתף חוזר": return p.returningParticipant;
+                case "הערות": return p.notes;
+                default: return "";
+              }
+            });
+            mockGridRows.push(row);
+          });
+
+          setRawRows(mockGridRows);
+
+          // Standard fixed header maps for samples
+          const defaultMapping = {};
+          mockHeaders.forEach((hdr, idx) => {
+            defaultMapping[hdr] = idx;
+          });
+          setHeaderMap(defaultMapping);
+          setFileName("קובץ_גיוס_דוגמה_שיבא.xlsx");
+          setSelectedParticipantId("1001");
+        };
+
+        const clearLoadedData = () => {
+          setRawRows([]);
+          setHeaders([]);
+          setParticipants([]);
+          setHeaderMap({});
+          setFileName("");
+          setSelectedParticipantId(null);
+        };
+
+        const replacePlaceholders = (template, p) => {
+          if (!p) return "";
+          const monthsStr = p.monthsElapsed !== null ? Math.floor(p.monthsElapsed).toString() : "11";
+          const cleanFirstName = p.firstName || "משתתף/ת";
+          const cleanLastName = p.lastName || "";
+          const dateStr = p.recruitmentDateRaw ? String(p.recruitmentDateRaw) : "מועד הגיוס";
+          const idStr = p.id || "";
+          const tzStr = p.tz || "";
+
+          return template
+            .replace(/{שם פרטי}/g, cleanFirstName)
+            .replace(/{שם משפחה}/g, cleanLastName)
+            .replace(/{תאריך גיוס}/g, dateStr)
+            .replace(/{חודשים שעברו}/g, monthsStr)
+            .replace(/{מספר משתתף}/g, idStr)
+            .replace(/{ת\.ז\.}/g, tzStr);
+        };
+
+        const getWhatsAppUrl = (p) => {
+          const rawMsg = replacePlaceholders(templateText, p);
+          const encoded = encodeURIComponent(rawMsg);
+          const cleanPhone = p.formattedPhone;
+
+          if (linkMode === "web") {
+            return `https://web.whatsapp.com/send?phone=${cleanPhone}&text=${encoded}`;
+          }
+          return `https://wa.me/${cleanPhone}?text=${encoded}`;
+        };
+
+        const markAsSent = (pId) => {
+          const now = new Date().toISOString();
+          setSentRecords(prev => ({ ...prev, [pId]: now }));
+        };
+
+        const removeSentMark = (pId) => {
+          setSentRecords(prev => {
+            const copy = { ...prev };
+            delete copy[pId];
+            return copy;
+          });
+        };
+
+        const copyToClipboard = (text, pId) => {
+          navigator.clipboard.writeText(text).then(() => {
+            setCopySuccessId(pId);
+            setTimeout(() => setCopySuccessId(null), 2500);
+          });
+        };
+
+        // Strict filters configuration
+        const filteredParticipants = participants.filter(p => {
+          if (searchQuery.trim() !== "") {
+            const q = searchQuery.toLowerCase();
+            const matchName = `${p.firstName} ${p.lastName}`.toLowerCase().includes(q);
+            const matchId = String(p.id).toLowerCase().includes(q);
+            const matchPhone = String(p.phone).includes(q);
+            const matchTz = String(p.tz).includes(q);
+            if (!matchName && !matchId && !matchPhone && !matchTz) {
+              return false;
+            }
+          }
+
+          if (filterWithdrawn && p.isWithdrawn) {
+            return false;
+          }
+
+          if (p.monthsElapsed === null) {
+            return false;
+          }
+
+          const isExactly11Months = exactMatchMode === "floor"
+            ? Math.floor(p.monthsElapsed) === 11
+            : Math.round(p.monthsElapsed) === 11;
+
+          return isExactly11Months;
+        });
+
+        // Compute statistic states
+        const totalLoaded = participants.length;
+        const totalSent = participants.filter(p => sentRecords[p.id]).length;
+        const selectedParticipant = participants.find(p => p.id === selectedParticipantId) || null;
+
+        const addPlaceholderToken = (token) => {
+          if (token) {
+            setTemplateText(prev => prev + ` {${token}}`);
+          }
+        };
+
+        const selectNextCandidate = () => {
+          const currentIndex = filteredParticipants.findIndex(p => p.id === selectedParticipantId);
+          if (currentIndex !== -1 && currentIndex < filteredParticipants.length - 1) {
+            setSelectedParticipantId(filteredParticipants[currentIndex + 1].id);
+          }
+        };
+
+        const selectPrevCandidate = () => {
+          const currentIndex = filteredParticipants.findIndex(p => p.id === selectedParticipantId);
+          if (currentIndex > 0) {
+            setSelectedParticipantId(filteredParticipants[currentIndex - 1].id);
+          }
+        };
+
+        const resetAllSentTags = () => {
+          if (window.confirm("האם לאפס את סימוני השליחה של כל המטופלים?")) {
+            setSentRecords({});
+          }
+        };
+
+        // Manual Mapping selector updates
+        const updateMapping = (key, headerIndexValue) => {
+          setHeaderMap(prev => ({
+            ...prev,
+            [key]: headerIndexValue === "" ? undefined : parseInt(headerIndexValue, 10)
+          }));
+        };
+
+        return (
+          <div class="h-full w-full flex flex-col overflow-hidden select-none">
+            
+            {/* Header medical-layout bar */}
+            <header class="h-14 bg-white border-b border-slate-200 flex items-center justify-between px-6 shrink-0 shadow-xs z-30">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 bg-rose-600 rounded-lg flex items-center justify-center text-white font-extrabold text-sm shadow-md">
+                  שיבא
+                </div>
+                <div>
+                  <h1 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    מערכת גיוס ומעקב 11 חודשים - מחקר שיבא
+                    <span class="bg-rose-50 text-rose-800 border border-rose-200 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
+                      <svg class="w-3 h-3 text-rose-600 animate-pulse" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                      </svg>
+                      בדיקת מעקב קשיחה (11 חודשים)
+                    </span>
+                  </h1>
+                  <p class="text-[10px] text-slate-400">חולל פניות מותאמות ווטסאפ לדגימת מעבדה חוזרת - מנהלת מניעת סרטן ומחלות מעי</p>
+                </div>
+              </div>
+
+              <div class="flex items-center gap-4 text-xs font-semibold text-slate-500">
+                <div class="flex items-center gap-1.5 bg-emerald-50 text-emerald-800 px-3 py-1 rounded-full border border-emerald-200 text-[11px]">
+                  <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping"></span>
+                  הרצה מקומית קשיחה ומאובטחת
+                </div>
+
+                <div class="h-5 w-px bg-slate-200" />
+
+                {/* Reference evaluation date */}
+                <div class="flex items-center gap-2 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1 text-xs text-slate-700">
+                  <span class="font-bold text-slate-500">תאריך חישוב המחקר:</span>
+                  <input 
+                    type="date"
+                    value={referenceDate}
+                    onChange={(e) => setReferenceDate(e.target.value)}
+                    class="bg-transparent border-0 p-0 font-mono text-xs focus:ring-0 outline-none text-rose-700 font-extrabold cursor-pointer"
+                    title="שנה את תאריך ייחוס המחקר לחישוב מדויק של חודשי גיוס המטופלים"
+                  />
+                </div>
+              </div>
+            </header>
+
+            {/* Split viewport workspace mapping */}
+            <div class="flex-1 flex overflow-hidden">
+              
+              {/* SIDEBAR: Configuration and spreadsheet settings */}
+              <aside class="w-80 bg-white border-l border-slate-200 p-4 flex flex-col gap-4 overflow-y-auto shrink-0 z-20">
+                
+                {/* File Drop and selection zone */}
+                <section class="space-y-2">
+                  <label class="text-[10px] font-black text-slate-400 uppercase tracking-wide block">טעינת גליון אקסל</label>
+                  
+                  {fileName ? (
+                    <div class="bg-rose-50/50 border border-rose-200 rounded-lg p-3 flex flex-col gap-2">
+                      <div class="flex items-start gap-2.5">
+                        <div class="p-1.5 bg-rose-100/80 rounded mt-0.5">
+                          <svg class="w-4 h-4 text-rose-700" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                          </svg>
+                        </div>
+                        <div class="min-w-0 flex-1">
+                          <p class="text-xs font-bold text-slate-800 truncate" title={fileName}>{fileName}</p>
+                          <p class="text-[10px] text-slate-500 font-mono">סך הכל נקראו: <span class="font-bold text-rose-700">{totalLoaded}</span> שורות</p>
+                        </div>
+                      </div>
+                      
+                      <button 
+                        onClick={clearLoadedData}
+                        class="text-[10px] text-red-655 hover:text-red-700 font-bold flex items-center justify-center gap-1 bg-red-50 hover:bg-red-100/70 p-1.5 rounded-lg transition-all border border-red-200/50 cursor-pointer"
+                      >
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 1121.21 4H18.5" />
+                        </svg>
+                        נקה נתונים וטען קובץ אחר
+                      </button>
+                    </div>
+                  ) : (
+                    <div 
+                      onDragOver={handleDragOver}
+                      onDragLeave={handleDragLeave}
+                      onDrop={handleDrop}
+                      onClick={() => fileInputRef.current?.click()}
+                      class={`border-2 border-dashed rounded-xl p-5 text-center cursor-pointer transition-all ${
+                        isDragOver 
+                          ? "border-rose-500 bg-rose-50/50 scale-[0.98]" 
+                          : "border-slate-300 hover:border-slate-400 bg-slate-50"
+                      }`}
+                    >
+                      <div class="flex flex-col items-center justify-center gap-2">
+                        <svg class="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                        </svg>
+                        <p class="text-xs font-bold text-slate-705 leading-tight">בחר או גרור קובץ אקסל (שעור מעקב)</p>
+                        <p class="text-[9px] text-slate-400 font-medium">תומך בפורמטים XLSX, XLS, CSV</p>
+                      </div>
+                      <input 
+                        type="file" 
+                        ref={fileInputRef}
+                        onChange={handleFileUploadChange}
+                        accept=".xlsx,.xls,.csv"
+                        class="hidden"
+                      />
+                    </div>
+                  )}
+
+                  {!fileName && (
+                    <button 
+                      onClick={handleLoadSample}
+                      class="w-full bg-rose-50 hover:bg-rose-100/80 text-rose-900 py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-rose-200 shadow-sm"
+                    >
+                      <svg class="w-3.5 h-3.5 text-rose-600 animate-pulse" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.907c.961 0 1.36 1.242.588 1.81l-3.974 2.89a1 1 0 00-.364 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.89a1 1 0 00-1.176 0l-3.976 2.89c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.364-1.118L2.98 9.92c-.773-.569-.374-1.81.588-1.81h4.907a1 1 0 00.95-.69l1.519-4.674z" />
+                      </svg>
+                      טען נתוני סימולציה (קובץ מעקב)
+                    </button>
+                  )}
+                </section>
+
+                {/* ADVANCED COLUMN MAPPING CARD (RESOLVES PARSING ERRORS GLOBALLY) */}
+                {headers.length > 0 && (
+                  <section class="border-t border-slate-100 pt-3.5">
+                    <button 
+                      onClick={() => setShowMapConfig(!showMapConfig)}
+                      class="w-full flex items-center justify-between p-2.5 rounded-lg border bg-slate-50 border-slate-200 hover:bg-slate-100/70 text-slate-700 text-xs font-bold transition-all cursor-pointer"
+                    >
+                      <span class="flex items-center gap-1.5 font-bold">
+                        <svg class="w-4 h-4 text-rose-600" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+                        </svg>
+                        הגדרות מיפוי עמודות אקסל
+                      </span>
+                      <span class="text-[10px] text-rose-700 font-extrabold underline">{showMapConfig ? "סגור" : "ערוך מיפוי"}</span>
+                    </button>
+
+                    {showMapConfig && (
+                      <div class="mt-2 bg-slate-50 border border-slate-200 p-3 rounded-lg space-y-2.5 max-h-[280px] overflow-y-auto">
+                        <p class="text-[10px] text-slate-400 font-semibold leading-tight">
+                          *אם עמודה מסוימת (כגון שם פרטי, ת.ז.) נקראה בצורה לא נכונה בגלל שינוי כותרת, תקן בהתאמה ידנית:
+                        </p>
+                        
+                        {[
+                          { key: "שם פרטי", label: "שם פרטי" },
+                          { key: "שם משפחה", label: "שם משפחה" },
+                          { key: "ת.ז.", label: "תעודת זהות (T.Z.)" },
+                          { key: "מספר משתתף", label: "קוד משתתף / מספר תיק" },
+                          { key: "מספר טלפון", label: "מספר טלפון" },
+                          { key: "תאריך גיוס", label: "תאריך גיוס (מחקר)" },
+                          { key: "צואה", label: "דגימת צואה (Stool)" },
+                          { key: "סטטוס במחקר", label: "סטטוס במחקר (למשל 'פרש')" },
+                          { key: "הערות", label: "הערות מעקב" }
+                        ].map((item) => {
+                          const currentVal = headerMap[item.key] !== undefined ? headerMap[item.key] : "";
+                          return (
+                            <div key={item.key} class="flex flex-col gap-1">
+                              <span class="text-[10px] font-black text-slate-600 block">{item.label}:</span>
+                              <select 
+                                value={currentVal}
+                                onChange={(e) => updateMapping(item.key, e.target.value)}
+                                class="w-full bg-white border border-slate-300 rounded px-2 py-1 text-[11px] font-semibold text-slate-800 outline-none focus:ring-1 focus:ring-rose-500 focus:border-rose-500 cursor-pointer"
+                              >
+                                <option value="">-- בחר עמודה ידנית --</option>
+                                {headers.map((hdr, idx) => (
+                                  <option key={idx} value={idx}>
+                                    עמודה {idx + 1}: {hdr || `[ללא כותרת]`}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {/* Filter and limits options */}
+                <section class="space-y-3 border-t border-slate-100 pt-3.5">
+                  <div class="flex items-center gap-1.5 bg-slate-100 border border-slate-200 p-2.5 rounded-lg">
+                    <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                    </svg>
+                    <span class="text-[11px] font-black text-rose-950 uppercase block">אנליזת 11 חודשים בלבד קשיח</span>
+                  </div>
+
+                  {/* Informative advice */}
+                  <div class="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-2.5 space-y-1">
+                    <div class="flex items-center gap-1.5 font-bold text-[10px]">
+                      <svg class="w-3.5 h-3.5 text-amber-700 shrink-0" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                      </svg>
+                      דיוק סף מעקב 11 חודש
+                    </div>
+                    <p class="text-[9.5px] leading-relaxed text-amber-800 font-medium">
+                      המערכת מסננת ומציגה <strong>אך ורק</strong> משתתפים הנמצאים בדיוק בטווח של 11 חודשים ממועד גיוסם למחקר לפי תאריך הראיון.
+                    </p>
+                  </div>
+
+                  <div class="space-y-2 p-2 bg-slate-50 border border-slate-200 rounded-lg">
+                    <span class="text-[9.5px] font-black text-slate-500 block">אסטרטגיית עיגול הטווח ל-11 חודשים:</span>
+                    
+                    <button 
+                      onClick={() => setExactMatchMode("floor")}
+                      class={`w-full py-2 px-2.5 rounded text-xs text-right transition-all flex items-center justify-between border cursor-pointer ${
+                        exactMatchMode === "floor"
+                          ? "bg-rose-600 text-white border-rose-600 font-extrabold"
+                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                      }`}
+                      title="חודשים שעברו בין 11.0 ל-11.9 (החודש ה-11) - ברירת המחדל האופטימלית"
+                    >
+                      <span>החודש ה-11 המלא (11.0 עד 11.9 ח׳)</span>
+                      {exactMatchMode === "floor" && <span class="font-extrabold">✓</span>}
+                    </button>
+
+                    <button 
+                      onClick={() => setExactMatchMode("round")}
+                      class={`w-full py-2 px-2.5 rounded text-xs text-right transition-all flex items-center justify-between border cursor-pointer ${
+                        exactMatchMode === "round"
+                          ? "bg-rose-600 text-white border-rose-600 font-extrabold"
+                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                      }`}
+                      title="חודשים שעברו מקורבים ל-11 חודשים בדיוק (מ-10.5 עד 11.4 ח׳)"
+                    >
+                      <span>עיגול מתמטי ל-11 (10.5 עד 11.4 ח׳)</span>
+                      {exactMatchMode === "round" && <span class="font-extrabold">✓</span>}
+                    </button>
+                  </div>
+
+                  {/* Exclusion checkboxes */}
+                  <div class="space-y-2">
+                    <span class="text-[9.5px] font-black text-slate-500 block">אפשרויות והחרגות זרימה:</span>
+
+                    <div 
+                      onClick={() => setFilterWithdrawn(!filterWithdrawn)}
+                      class={`flex items-center justify-between p-2 rounded-lg border cursor-pointer transition-all ${
+                        filterWithdrawn 
+                          ? "bg-rose-50/30 border-rose-250 text-rose-950" 
+                          : "bg-slate-50 border-slate-200 text-slate-400"
+                      }`}
+                      title="החרג משתתפי פורטל שמחקתם או סימנתם P כ'פרש'"
+                    >
+                      <div class="flex items-center gap-2">
+                        <svg class={`w-4 h-4 ${filterWithdrawn ? "text-rose-600" : "text-slate-400"}`} fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
+                        </svg>
+                        <span class="text-[11px] font-extrabold">החרג מטופלים שפרשו (מחק)</span>
+                      </div>
+                      <div class={`w-7 h-4 rounded-full relative transition-colors ${filterWithdrawn ? "bg-rose-600" : "bg-slate-300"}`}>
+                        <div class={`absolute top-0.5 w-3 h-3 bg-white rounded-full transition-all ${filterWithdrawn ? "left-0.5" : "right-0.5"}`} />
+                      </div>
+                    </div>
+
+                    {/* WhatsApp link redirection parameters */}
+                    <div class="space-y-1 bg-slate-50 p-2 rounded-lg border border-slate-200 text-xs">
+                      <span class="text-[9.5px] font-bold text-slate-400 block mb-1">קישורי שיגור ובווטסאפ:</span>
+                      <div class="grid grid-cols-2 gap-1 font-semibold">
+                        <button 
+                          onClick={() => setLinkMode("universal")}
+                          class={`py-1 rounded text-[10px] transition-all text-center cursor-pointer border ${
+                            linkMode === "universal"
+                              ? "bg-slate-800 text-white border-slate-800 font-bold"
+                              : "bg-white text-slate-600 border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          אוניברסלי (wa.me)
+                        </button>
+                        <button 
+                          onClick={() => setLinkMode("web")}
+                          class={`py-1 rounded text-[10px] transition-all text-center cursor-pointer border ${
+                            linkMode === "web"
+                              ? "bg-slate-800 text-white border-slate-800 font-bold"
+                              : "bg-white text-slate-600 border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          ווטסאפ ווב (PC)
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                {/* STATISTICS WRAPPER */}
+                <section class="mt-auto bg-slate-900 text-white p-4 rounded-xl shadow-md space-y-2 shrink-0">
+                  <div class="flex items-center justify-between border-b border-indigo-950 pb-1.5">
+                    <span class="text-[11px] font-bold text-rose-400 flex items-center gap-1 select-none">
+                      <svg class="w-3.5 h-3.5 text-rose-400 animate-pulse" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 002 2h2a2 2 0 002-2z" />
+                      </svg>
+                      מדד 11 חודשים
+                    </span>
+                    <span class="text-[9px] bg-slate-800 text-slate-300 py-0.5 px-2 rounded-full font-bold select-none">סינון ממוצב</span>
+                  </div>
+
+                  <div class="flex items-baseline justify-between py-1">
+                    <div>
+                      <h3 class="text-4xl font-black font-mono tracking-tight text-white leading-none">
+                        {filteredParticipants.length}
+                      </h3>
+                      <p class="text-[10px] mt-1 text-slate-400 font-extrabold leading-tight">פציינטים מתאימים כעת</p>
+                    </div>
+                    <div class="text-left">
+                      <p class="text-sm font-bold font-mono text-emerald-400 leading-none">{totalSent}</p>
+                      <p class="text-[9px] text-slate-450 font-bold mt-1">נשלחו דוחות פנייה</p>
+                    </div>
+                  </div>
+
+                  <p class="text-[9px] text-slate-450 leading-relaxed font-semibold">
+                    *שמירה מקומית: כותרות וסימוני השליחות נשמרים מקומית על הדפדפן הזה עבור המחשב המוגבל.
+                  </p>
+
+                  {totalSent > 0 && (
+                    <button 
+                      onClick={resetAllSentTags}
+                      class="w-full bg-slate-800 hover:bg-slate-700 text-rose-100 font-bold text-[10px] py-1.5 rounded-lg border border-slate-750 cursor-pointer text-center transition-all shadow-inner"
+                    >
+                      אפס סימוני פניות שנשלחו בדפדפן ({totalSent})
+                    </button>
+                  )}
+                </section>
+
+              </aside>
+
+              {/* CENTER COLUMN: Candidates Medical Grid and communication actions */}
+              <section class="flex-1 flex flex-col overflow-hidden bg-slate-50 p-4 gap-4">
+                
+                {/* Visual table container */}
+                <div class="bg-white rounded-xl border border-slate-200 flex-1 flex flex-col overflow-hidden shadow-xs">
+                  
+                  {/* Table Control Header bar */}
+                  <div class="p-3 bg-slate-50 border-b border-slate-200 flex flex-col md:flex-row items-center justify-between gap-3 shrink-0">
+                    <div class="flex items-center gap-2.5 w-full md:w-auto">
+                      <div class="text-xs font-bold text-rose-800 bg-rose-50 border border-rose-200/60 px-3 py-1.5 rounded-full shrink-0">
+                        נמצאו {filteredParticipants.length} מטופלים בסטטוס מעקב 11 ח׳
+                      </div>
+
+                      {/* Instant search free text query input */}
+                      <div class="relative w-full md:w-72">
+                        <svg class="w-3.5 h-3.5 absolute right-3 top-2.5 text-slate-400" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                        </svg>
+                        <input 
+                          type="text"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="חיפוש חופשי: שם, מספר ת.ז., קוד או טלפון..."
+                          class="w-full pr-8 pl-8 py-1.5 bg-white border border-slate-300 rounded-lg text-xs outline-none focus:ring-1 focus:ring-rose-500 focus:border-rose-500 placeholder-slate-400 font-bold"
+                        />
+                        {searchQuery && (
+                          <button 
+                            onClick={() => setSearchQuery("")}
+                            class="text-[10px] absolute left-2.5 top-2 text-slate-400 hover:text-slate-600 font-black cursor-pointer"
+                          >
+                            ביטול
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Table legend mapping info */}
+                    <div class="flex items-center gap-3.5 text-[10.5px] font-bold text-slate-500">
+                      <span class="flex items-center gap-1.5">
+                        <span class="w-2.5 h-2.5 rounded-full bg-teal-500 inline-block"></span>
+                        דגימה קודמת (V)
+                      </span>
+                      <span class="flex items-center gap-1.5">
+                        <span class="w-2.5 h-2.5 rounded bg-slate-300 inline-block"></span>
+                        חסר דגימה קודמת
+                      </span>
+                      <span class="bg-rose-50 border border-rose-200 text-rose-950 px-2.5 py-1 rounded-md text-[10px] font-black">
+                        לחץ על מטופל בטבלה כדי לפתוח את הפניה הדינמית
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Operational Excel Data Grid (The Grid) */}
+                  <div class="flex-1 overflow-auto">
+                    {filteredParticipants.length === 0 ? (
+                      <div class="p-14 text-center text-slate-500 space-y-3">
+                        <svg class="w-10 h-10 text-rose-500 mx-auto" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                        </svg>
+                        <p class="text-sm font-black text-slate-800">לא נמצאו מטופלים שהם בדיוק בני 11 חודשים מעקב</p>
+                        <p class="text-xs max-w-md mx-auto text-slate-400 font-semibold leading-relaxed">
+                          {participants.length === 0 
+                            ? "הגליון ריק כעת. נא ללחוץ על 'טען נתוני סימולציה (קובץ מעקב)' כדי לצפות במידע מדגים או לגרור גליון אקסל לתוך התיבה מימין."
+                            : "נסה לשנות את מצב החישוב (עיגול מקורב לעומת שלם) או לבצע חיפוש חדש לפי הגדרת השאילתה."}
+                        </p>
+                      </div>
+                    ) : (
+                      <table class="w-full text-right border-collapse select-text">
+                        <thead class="bg-slate-50 sticky top-0 border-b border-slate-200 text-[10.5px] font-black text-slate-500 uppercase z-10">
+                          <tr>
+                            <th class="p-3 text-center w-12">בחירה</th>
+                            <th class="p-3 w-20">מזהה פנימי</th>
+                            <th class="p-3">שם המטופל/ת</th>
+                            <th class="p-3 w-24">ת.ז.</th>
+                            <th class="p-3 w-28 text-center">תאריך גיוס למחקר</th>
+                            <th class="p-3 w-28 text-center">חודשים שחלפו בדיוק</th>
+                            <th class="p-3 w-48">בדיקות ודגימות קודמות</th>
+                            <th class="p-3 w-32">מספר טלפון לרישום</th>
+                            <th class="p-3 text-center w-24">סטטוס פנייה</th>
+                          </tr>
+                        </thead>
+                        <tbody class="text-xs divide-y divide-slate-100">
+                          {filteredParticipants.map((p, idx) => {
+                            const isSelected = p.id === selectedParticipantId;
+                            const isSent = !!sentRecords[p.id];
+
+                            // Check active status values
+                            const hasCompletedStool = p.stool && (p.stool.toUpperCase() === "V" || p.stool.includes("כן") || p.stool.includes("✓"));
+                            const hasCompletedSaliva = p.saliva && (p.saliva.toUpperCase() === "V" || p.saliva.includes("כן") || p.saliva.includes("✓"));
+                            const hasCompletedSerum = p.serum && (p.serum.toUpperCase() === "V" || p.serum.includes("כן") || p.serum.includes("✓"));
+
+                            return (
+                              <tr 
+                                key={p.id}
+                                onClick={() => setSelectedParticipantId(p.id)}
+                                class={`hover:bg-rose-50/25 transition-all cursor-pointer ${
+                                  isSelected 
+                                    ? "bg-rose-50/80 font-bold border-r-4 border-r-rose-600" 
+                                    : isSent 
+                                    ? "opacity-60 bg-slate-50" 
+                                    : ""
+                                }`}
+                              >
+                                <td class="p-3 text-center">
+                                  <span class={`w-3.5 h-3.5 rounded-full inline-block border ${
+                                    isSelected 
+                                      ? "bg-rose-600 border-rose-700 ring-2 ring-rose-500/20" 
+                                      : isSent 
+                                      ? "bg-green-500 border-green-600"
+                                      : "bg-white border-slate-300"
+                                  }`} />
+                                </td>
+                                <td class="p-3 font-mono text-[11px] text-slate-500 font-bold">#{p.id}</td>
+                                <td class="p-3">
+                                  <span class="text-slate-900 font-extrabold">{p.firstName} {p.lastName}</span>
+                                  {p.returningParticipant && p.returningParticipant.trim() !== "" && (
+                                    <span class="bg-slate-100 border border-slate-300 text-slate-500 text-[9px] font-normal px-1.5 py-0.2 mr-1.5 rounded-sm">משתתף חוזר</span>
+                                  )}
+                                </td>
+                                <td class="p-3 font-mono text-slate-700 font-semibold">{p.tz || "לא צוין"}</td>
+                                <td class="p-3 font-mono text-center text-slate-655">{p.recruitmentDateRaw}</td>
+                                <td class="p-3 text-center">
+                                  <span class="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-amber-150 text-amber-900 border border-amber-200">
+                                    {p.monthsElapsed ? `${p.monthsElapsed} חודשים` : "לא מוגדר"}
+                                  </span>
+                                </td>
+                                <td class="p-3">
+                                  <div class="flex gap-1 text-[9px]">
+                                    <span class={`px-1.5 py-0.5 rounded border leading-none ${
+                                      hasCompletedStool ? "bg-teal-50 border-teal-200 text-teal-800 font-bold" : "bg-slate-100 border-slate-200 text-slate-400"
+                                    }`}>
+                                      צואה: {hasCompletedStool ? "V" : "❌"}
+                                    </span>
+                                    <span class={`px-1.5 py-0.5 rounded border leading-none ${
+                                      hasCompletedSaliva ? "bg-teal-50 border-teal-200 text-teal-800 font-bold" : "bg-slate-100 border-slate-200 text-slate-400"
+                                    }`}>
+                                      רוק: {hasCompletedSaliva ? "V" : "❌"}
+                                    </span>
+                                    <span class={`px-1.5 py-0.5 rounded border leading-none ${
+                                      hasCompletedSerum ? "bg-teal-50 border-teal-200 text-teal-800 font-bold" : "bg-slate-100 border-slate-200 text-slate-400"
+                                    }`}>
+                                      סרום: {hasCompletedSerum ? "V" : "❌"}
+                                    </span>
+                                  </div>
+                                </td>
+                                <td class="p-3 font-mono text-slate-700 font-semibold">{p.phone}</td>
+                                <td class="p-3 text-center">
+                                  {isSent ? (
+                                    <span class="bg-green-100 border border-green-200 text-green-800 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center justify-center gap-0.5 w-fit mx-auto select-none">
+                                      ✓ נשלח
+                                    </span>
+                                  ) : (
+                                    <span class="bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold px-2 py-0.5 rounded-full w-fit mx-auto inline-block select-none">
+                                      ממתין
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                </div>
+
+                {/* VISUAL COMMUNICATIONS HUB (DYNAMICS BALLOON GENERATOR) */}
+                <div class="h-[290px] bg-white rounded-xl border border-slate-200 flex flex-col p-4 shadow-sm shrink-0 overflow-hidden relative">
+                  
+                  {/* Visual components tab menu */}
+                  <div class="flex items-center justify-between mb-2.5 border-b border-slate-200 pb-2.5 shrink-0 select-none">
+                    <h3 class="text-xs font-black text-slate-800 flex items-center gap-2">
+                      <svg class="w-4 h-4 text-rose-600" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+                      </svg>
+                      {selectedParticipant 
+                        ? `ערוץ תקשורת מותאם מעקב: ${selectedParticipant.firstName} ${selectedParticipant.lastName}`
+                        : "מערך פניות חיצוני (נא לבחור מטופל בעמודת 11 חודשים מעורבים מהטבלה למעלה)"
+                      }
+                    </h3>
+
+                    <div class="flex items-center gap-2">
+                      <button 
+                        onClick={() => setIsEditingTemplate(!isEditingTemplate)}
+                        class={`text-[10px] font-bold px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1 border ${
+                          isEditingTemplate 
+                            ? "bg-slate-900 text-white border-slate-900 shadow-sm" 
+                            : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300"
+                        }`}
+                      >
+                        <svg class="w-3.5 h-3.5 text-rose-600" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                        </svg>
+                        {isEditingTemplate ? "שגר חזרה לסימולציית WhatsApp" : "ערוך נוסח תבנית פניה"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {selectedParticipant ? (
+                    <div class="flex-1 grid grid-cols-1 md:grid-cols-12 gap-4 overflow-hidden items-stretch text-right">
+                      
+                      {/* Interactive block and template settings */}
+                      <div class="md:col-span-8 flex flex-col justify-between overflow-hidden">
+                        
+                        {isEditingTemplate ? (
+                          <div class="flex-1 flex flex-col gap-2 overflow-hidden">
+                            <div class="flex-1 relative">
+                              <textarea 
+                                value={templateText}
+                                onChange={(e) => setTemplateText(e.target.value)}
+                                class="w-full h-full bg-slate-900 text-slate-100 rounded-lg p-3 text-xs outline-none focus:ring-1 focus:ring-rose-500 font-sans border border-slate-950 resize-none font-medium leading-relaxed"
+                                placeholder="כתוב את תבנית ההודעה שלך כאן... השתמש ב placeholder מסולסל כגון תאריך גיוס, שם פרטי, שם משפחה, חודשים שעברו ועוד"
+                              />
+                            </div>
+
+                            {/* Token insertion helper */}
+                            <div class="flex flex-wrap gap-1 items-center bg-slate-50 p-1.5 rounded-lg border border-slate-200 select-none">
+                              <span class="text-[9px] text-slate-500 font-black mr-1">ללחיצה מהירה:</span>
+                              {[
+                                { label: "שם פרטי", token: "שם פרטי" },
+                                { label: "שם משפחה", token: "שם משפחה" },
+                                { label: "תאריך רישום", token: "תאריך גיוס" },
+                                { label: "קוד תיק", token: "מספר משתתף" },
+                                { label: "תעודת זהות", token: "ת.ז." },
+                                { label: "מספר חודשים", token: "חודשים שעברו" }
+                              ].map(tk => (
+                                <button 
+                                  key={tk.token}
+                                  onClick={() => addPlaceholderToken(tk.token)}
+                                  class="bg-white hover:bg-rose-50 active:bg-rose-100 border border-slate-300 text-slate-700 rounded text-[9px] py-1 px-2 transition-all font-bold cursor-pointer"
+                                >
+                                  +{tk.label}
+                                </button>
+                              ))}
+                              <button 
+                                onClick={() => {
+                                  if (window.confirm("האם להחזיר את תבנית השכנוע המקורית של שיבא?")) {
+                                    setTemplateText(DEFAULT_TEMPLATE);
+                                  }
+                                }}
+                                class="text-[9.5px] text-rose-700 hover:underline font-bold mr-auto cursor-pointer"
+                              >
+                                שחזר ברירת מחדל
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          /* SIMULATE CHAT BALLOON IN SCREENSPACE */
+                          <div class="flex-1 bg-slate-150 p-4 rounded-xl border border-slate-200 overflow-y-auto relative min-h-[140px] flex flex-col justify-end">
+                            <div class="absolute top-2 left-2 bg-slate-200/80 text-[8.5px] font-semibold text-slate-500 px-2 py-0.5 rounded-full select-none">
+                              תצוגת הודעת WhatsApp מותאמת
+                            </div>
+
+                            {/* Balloon message styling wrapper */}
+                            <div class="bg-[#dcf8c6] border border-[#c0e4a4] p-3 rounded-lg shadow-xs max-w-xl text-xs leading-relaxed text-slate-800 mr-auto relative ml-4 glow-active">
+                              <p class="whitespace-pre-line font-sans select-text select-all">
+                                {replacePlaceholders(templateText, selectedParticipant)}
+                              </p>
+                              <div class="text-left mt-2 text-[9px] text-slate-400 font-mono select-none flex items-center justify-end gap-1.5 pb-0.5">
+                                <span>{new Date().toLocaleTimeString('he-IL', {hour: '2-digit', minute:'2-digit'})}</span>
+                                <span class="text-sky-500 font-bold">✓✓</span>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Operational Actions Trigger */}
+                        <div class="mt-2.5 flex items-center gap-2 shrink-0 select-none">
+                          <a 
+                            href={getWhatsAppUrl(selectedParticipant)}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() => markAsSent(selectedParticipant.id)}
+                            class="flex-1 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-extrabold text-xs py-2 px-3 rounded-lg shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer border-b-2 border-emerald-800 text-center"
+                          >
+                            <svg class="w-4 h-4 text-white fill-white stroke-[2]" viewBox="0 0 24 24">
+                              <path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946C.003 5.324 5.328 0 11.91 0c3.19.001 6.189 1.242 8.448 3.498a11.83 11.83 0 013.495 8.423c-.003 6.584-5.329 11.908-11.914 11.908-2.007-.001-3.98-.507-5.731-1.472L0 24zm6.59-4.846c1.673.993 3.328 1.521 5.314 1.522 5.564 0 10.088-4.52 10.091-10.086A10.038 10.038 0 0019 3.567C16.924 1.492 14.16.35 11.18.35c-5.564 0-10.09 4.52-10.093 10.088-.002 2.01.536 3.738 1.56 5.4l-.1.353-1.037 3.79 3.882-1.018.358-.111z" />
+                            </svg>
+                            שלח הודעה ב WhatsApp ל {selectedParticipant.firstName}
+                          </a>
+
+                          <button 
+                            onClick={() => copyToClipboard(replacePlaceholders(templateText, selectedParticipant), selectedParticipant.id)}
+                            class="bg-white hover:bg-slate-50 text-slate-705 font-bold text-xs py-2 px-3 rounded-lg border border-slate-300 transition-all flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            {copySuccessId === selectedParticipant.id ? (
+                              <React.Fragment>
+                                <svg class="w-4 h-4 text-green-600" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24">
+                                  <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                                </svg>
+                                <span class="text-green-600 font-extrabold">הועתק ללוח</span>
+                              </React.Fragment>
+                            ) : (
+                              <React.Fragment>
+                                <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                  <path stroke-linecap="round" stroke-linejoin="round" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" />
+                                </svg>
+                                <span>העתק תוכן לפנייה</span>
+                              </React.Fragment>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Explicit Candidate demographics stats */}
+                      <div class="md:col-span-4 bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs flex flex-col justify-between overflow-hidden">
+                        
+                        <div class="space-y-2">
+                          <div class="flex items-center justify-between border-b border-slate-200 pb-1.5 select-none">
+                            <span class="font-extrabold text-slate-800 flex items-center gap-1 text-[11px]">
+                              תיק מטופל: #{selectedParticipant.id}
+                            </span>
+                            <span class="text-[9.5px] font-bold text-slate-500 bg-slate-250 px-2 py-0.5 rounded-full font-mono">
+                              {selectedParticipant.researchStatus || "פעיל"}
+                            </span>
+                          </div>
+
+                          <div class="grid grid-cols-2 gap-y-1 gap-x-2 text-[10.5px]">
+                            <div class="col-span-2">
+                              <span class="text-slate-400 block text-[9px] font-black leading-none mb-0.5">שם מלא:</span>
+                              <span class="font-black text-slate-900 text-[11.5px]">{selectedParticipant.firstName} {selectedParticipant.lastName}</span>
+                            </div>
+                            <div>
+                              <span class="text-slate-400 block text-[9px] font-black leading-none mb-0.5">תעודת זהות:</span>
+                              <span class="font-mono text-slate-800 font-bold text-[11px]">{selectedParticipant.tz || "לא צוין"}</span>
+                            </div>
+                            <div>
+                              <span class="text-slate-400 block text-[9px] font-black leading-none mb-0.5">מספר טלפון:</span>
+                              <span class="font-mono text-slate-800 font-bold text-[11px]">{selectedParticipant.phone || "לא צוין"}</span>
+                            </div>
+                            <div class="col-span-2">
+                              <span class="text-slate-400 block text-[9px] font-black leading-none mb-0.5">כתובת מגורים:</span>
+                              <span class="text-slate-800 truncate block text-[10.5px]" title={selectedParticipant.address}>{selectedParticipant.address || "לא צוינה במערכת"}</span>
+                            </div>
+                            {selectedParticipant.notes && (
+                              <div class="col-span-2 bg-rose-50/70 p-1 border border-rose-100 rounded text-[9.5px] text-rose-950 font-medium italic line-clamp-1" title={selectedParticipant.notes}>
+                                <strong>הערה:</strong> {selectedParticipant.notes}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Pagination and tracking statuses */}
+                        <div class="space-y-1.5 pt-2 border-t border-slate-200 select-none">
+                          <div class="flex gap-2">
+                            {sentRecords[selectedParticipant.id] ? (
+                              <button 
+                                onClick={() => removeSentMark(selectedParticipant.id)}
+                                class="flex-1 bg-red-50 hover:bg-red-100 text-red-700 py-1.5 px-2 rounded-lg text-[10px] font-extrabold transition-all cursor-pointer border border-red-200 text-center"
+                              >
+                                בטל סימון "נשלח"
+                              </button>
+                            ) : (
+                              <button 
+                                onClick={() => markAsSent(selectedParticipant.id)}
+                                class="flex-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 py-1.5 px-2 rounded-lg text-[10px] font-extrabold transition-all cursor-pointer border border-emerald-250 text-center"
+                              >
+                                סמן ש"נשלח" ידנית
+                              </button>
+                            )}
+
+                            {/* Jump to next Candidate */}
+                            <button 
+                              onClick={selectNextCandidate}
+                              disabled={filteredParticipants.findIndex(x => x.id === selectedParticipant.id) === filteredParticipants.length - 1}
+                              class="flex-1 bg-slate-900 hover:bg-slate-800 text-white font-extrabold py-1.5 px-2 rounded-lg text-[10px] transition-all cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center gap-0.5"
+                            >
+                              הבא בתור
+                              <svg class="w-3.5 h-3.5 text-rose-500" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+                              </svg>
+                            </button>
+                          </div>
+
+                          <div class="flex justify-between items-center text-[9.5px] text-slate-400 font-extrabold px-1">
+                            <button 
+                              onClick={selectPrevCandidate}
+                              disabled={filteredParticipants.findIndex(x => x.id === selectedParticipant.id) === 0}
+                              class="hover:text-slate-700 disabled:opacity-35 disabled:hover:text-slate-400 cursor-pointer flex items-center gap-0.5"
+                            >
+                              <svg class="w-3.5 h-3.5 text-rose-500" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+                              </svg>
+                              הקודם
+                            </button>
+                            <span class="text-slate-500">
+                              מוצב סינון: {filteredParticipants.findIndex(x => x.id === selectedParticipant.id) + 1} מתוך {filteredParticipants.length}
+                            </span>
+                          </div>
+                        </div>
+
+                      </div>
+
+                    </div>
+                  ) : (
+                    <div class="flex-1 flex flex-col items-center justify-center text-center p-6 space-y-1.5 select-none">
+                      <svg class="w-8 h-8 text-slate-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                      </svg>
+                      <h4 class="text-slate-700 font-extrabold text-xs">טרם נבחר פציינט מעקב לשכנוע פנייה</h4>
+                      <p class="text-[10px] text-slate-400 max-w-sm font-semibold">לחץ על אחד המטופלים המופיעים ברף 11 החודשים בטבלה כדי לפרוס את תוכן הפניה ולדמות ווטסאפ.</p>
+                    </div>
+                  )}
+
+                </div>
+
+              </section>
+
+            </div>
+
+            {/* Quality and privacy footer */}
+            <footer class="h-8 bg-white border-t border-slate-200 flex items-center justify-between px-6 shrink-0 text-[10px] text-slate-400 z-30 select-none font-semibold">
+              <div>© {new Date().getFullYear()} מחלקת מחקר תזונה ומיקרוביום, מרכז רפואי שיבא, תל השומר</div>
+              <div class="text-rose-700/80 hover:text-rose-700 transition-colors flex items-center gap-1 font-bold">
+                <svg class="w-3.5 h-3.5 text-rose-600 fill-rose-600 animate-pulse stroke-none" viewBox="0 0 24 24">
+                  <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+                </svg>
+                סודיות רפואית עליונה: כל הנתונים, האנליזות וסימוני הפנייה נשמרים מקומית על הדפדפן שלך בלבד!
+              </div>
+            </footer>
+
+          </div>
+        );
+      }
+
+      // Render App inside div#root
+      const root = ReactDOM.createRoot(document.getElementById("root"));
+      root.render(<App />);
+    </script>
+  </body>
+</html>
